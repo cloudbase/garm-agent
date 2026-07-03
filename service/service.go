@@ -41,9 +41,13 @@ func NewService(ctx context.Context, cfg *config.Agent) (*Service, error) {
 	}
 	hasShell := cfg.EnableShell && HasPTY()
 	if hasShell {
+		// config.Validate enforces https/wss and normalizes wss->https, so a
+		// valid config is https here. Defense-in-depth: only enable the shell
+		// over a scheme the client actually dials with TLS (https), never
+		// cleartext.
 		parsed, _ := url.Parse(cfg.ServerURL)
-		if parsed == nil || (parsed.Scheme != "https" && parsed.Scheme != "wss") {
-			slog.WarnContext(ctx, "shell disabled: enable_shell requires a secure (wss/https) server URL")
+		if parsed == nil || parsed.Scheme != "https" {
+			slog.WarnContext(ctx, "shell disabled: enable_shell requires a TLS (https/wss) server URL")
 			hasShell = false
 		}
 	}

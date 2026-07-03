@@ -301,6 +301,46 @@ func TestNewConfigFileNotFound(t *testing.T) {
 	}
 }
 
+func TestServerURLTLSEnforcement(t *testing.T) {
+	const agentToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc19hZ2VudCI6dHJ1ZSwiZm9yZ2VfdHlwZSI6ImdpdGh1YiJ9.dummysignature"
+	tests := []struct {
+		name      string
+		serverURL string
+		wantErr   bool
+		wantURL   string // expected normalized ServerURL when no error
+	}{
+		{name: "https accepted unchanged", serverURL: "https://garm.example.com/agent", wantURL: "https://garm.example.com/agent"},
+		{name: "wss normalized to https", serverURL: "wss://garm.example.com/agent", wantURL: "https://garm.example.com/agent"},
+		{name: "ws rejected", serverURL: "ws://garm.example.com/agent", wantErr: true},
+		{name: "http rejected", serverURL: "http://garm.example.com/agent", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := Agent{
+				ServerURL:      tt.serverURL,
+				Token:          agentToken,
+				RunnerExecArgs: []string{"/opt/runner/run.sh"},
+			}
+			err := cfg.Validate()
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("expected Validate to reject %q, got nil", tt.serverURL)
+				}
+				if !contains(err.Error(), "https or wss") {
+					t.Errorf("expected TLS-required error, got %q", err.Error())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error for %q: %v", tt.serverURL, err)
+			}
+			if cfg.ServerURL != tt.wantURL {
+				t.Errorf("expected normalized ServerURL %q, got %q", tt.wantURL, cfg.ServerURL)
+			}
+		})
+	}
+}
+
 // Helper function
 func contains(s, substr string) bool {
 	return len(s) >= len(substr) && (s == substr || len(substr) == 0 ||

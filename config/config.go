@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 
 	"github.com/BurntSushi/toml"
 	jwt "github.com/golang-jwt/jwt/v5"
@@ -21,7 +22,49 @@ func NewConfig(cfgFile string) (*Agent, error) {
 	if err := config.Validate(); err != nil {
 		return nil, fmt.Errorf("error validating config: %w", err)
 	}
+	config.Proxy.populateEnv()
 	return &config, nil
+}
+
+type Proxy struct {
+	HTTPProxy  string `toml:"http_proxy" json:"http_proxy"`
+	HTTPSProxy string `toml:"https_proxy" json:"https_proxy"`
+	NoProxy    string `toml:"no_proxy" json:"no_proxy"`
+}
+
+func (p *Proxy) Validate() error {
+	if p.HTTPProxy != "" {
+		_, err := url.ParseRequestURI(p.HTTPProxy)
+		if err != nil {
+			return fmt.Errorf("invalid http_proxy: %w", err)
+		}
+	}
+
+	if p.HTTPSProxy != "" {
+		_, err := url.ParseRequestURI(p.HTTPSProxy)
+		if err != nil {
+			return fmt.Errorf("invalid https_proxy: %w", err)
+		}
+	}
+
+	return nil
+}
+
+func (p *Proxy) populateEnv() {
+	if p.HTTPProxy != "" {
+		os.Setenv("http_proxy", p.HTTPProxy)
+		os.Setenv("HTTP_PROXY", p.HTTPProxy)
+	}
+
+	if p.HTTPSProxy != "" {
+		os.Setenv("https_proxy", p.HTTPSProxy)
+		os.Setenv("HTTPS_PROXY", p.HTTPSProxy)
+	}
+
+	if p.NoProxy != "" {
+		os.Setenv("no_proxy", p.NoProxy)
+		os.Setenv("NO_PROXY", p.NoProxy)
+	}
 }
 
 type Agent struct {
@@ -56,11 +99,31 @@ type Agent struct {
 	// MaxShellSessions is the maximum number of concurrent remote shell sessions.
 	// Defaults to 5 if not set or zero.
 	MaxShellSessions int `toml:"max_shell_sessions"`
+	// Proxy allows setting proxy settings for the agent.
+	Proxy Proxy `toml:"proxy" json:"proxy"`
 }
 
 func (a *Agent) Validate() error {
-	if _, err := url.ParseRequestURI(a.ServerURL); err != nil {
+	if err := a.Proxy.Validate(); err != nil {
+		return fmt.Errorf("failed to validate proxy settings: %w", err)
+	}
+
+	parsedURL, err := url.ParseRequestURI(a.ServerURL)
+	if err != nil {
 		return fmt.Errorf("invalid server_url: %w", err)
+	}
+	// The agent authenticates to GARM with a bearer JWT sent on the websocket
+	// handshake, so the transport MUST be TLS. Accept only https/wss and reject
+	// cleartext ws/http. Canonicalize wss->https: the websocket client only
+	// upgrades the dial to TLS when the scheme is "https" (a bare "wss" would be
+	// dialed as cleartext ws), and the shell gate keys off this scheme too.
+	switch parsedURL.Scheme {
+	case "https":
+	case "wss":
+		parsedURL.Scheme = "https"
+		a.ServerURL = parsedURL.String()
+	default:
+		return fmt.Errorf("server_url must use https or wss to protect the agent token, got %q", parsedURL.Scheme)
 	}
 
 	if a.Token == "" {
