@@ -27,6 +27,10 @@ func NewSessionPTY(cfg *config.Agent) (PTY, error) {
 	}
 
 	cmd := exec.Command(defaultShell)
+	// Open the shell in the runner's workdir when it still exists, else the
+	// agent's CWD (see shellWorkDir) so a shell can still be opened after a
+	// workflow deletes the workdir. Previously inherited from a global chdir.
+	cmd.Dir = shellWorkDir(cfg.WorkDir)
 	ptyFile, err := pty.Start(cmd)
 	if err != nil {
 		return nil, fmt.Errorf("failed to start PTY: %w", err)

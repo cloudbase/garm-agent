@@ -301,6 +301,182 @@ func TestNewConfigFileNotFound(t *testing.T) {
 	}
 }
 
+func TestServerURLTLSEnforcement(t *testing.T) {
+	const agentToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc19hZ2VudCI6dHJ1ZSwiZm9yZ2VfdHlwZSI6ImdpdGh1YiJ9.dummysignature"
+	tests := []struct {
+		name      string
+		serverURL string
+		wantErr   bool
+		wantURL   string // expected normalized ServerURL when no error
+	}{
+		{name: "https accepted unchanged", serverURL: "https://garm.example.com/agent", wantURL: "https://garm.example.com/agent"},
+		{name: "wss normalized to https", serverURL: "wss://garm.example.com/agent", wantURL: "https://garm.example.com/agent"},
+		{name: "ws rejected", serverURL: "ws://garm.example.com/agent", wantErr: true},
+		{name: "http rejected", serverURL: "http://garm.example.com/agent", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := Agent{
+				ServerURL:      tt.serverURL,
+				Token:          agentToken,
+				RunnerExecArgs: []string{"/opt/runner/run.sh"},
+			}
+			err := cfg.Validate()
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("expected Validate to reject %q, got nil", tt.serverURL)
+				}
+				if !contains(err.Error(), "https or wss") {
+					t.Errorf("expected TLS-required error, got %q", err.Error())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error for %q: %v", tt.serverURL, err)
+			}
+			if cfg.ServerURL != tt.wantURL {
+				t.Errorf("expected normalized ServerURL %q, got %q", tt.wantURL, cfg.ServerURL)
+			}
+		})
+	}
+}
+
+func TestProxyValidate(t *testing.T) {
+	tests := []struct {
+		name    string
+		proxy   Proxy
+		wantErr string // substring to match; empty means expect no error
+	}{
+		{name: "empty proxy is valid", proxy: Proxy{}},
+		{name: "valid http_proxy", proxy: Proxy{HTTPProxy: "http://proxy.example.com:8080"}},
+		{name: "valid https_proxy", proxy: Proxy{HTTPSProxy: "http://proxy.example.com:8443"}},
+		{name: "both valid", proxy: Proxy{HTTPProxy: "http://proxy:8080", HTTPSProxy: "http://proxy:8443"}},
+		{name: "no_proxy is not validated", proxy: Proxy{NoProxy: "localhost,127.0.0.1,not a url"}},
+		{name: "invalid http_proxy", proxy: Proxy{HTTPProxy: "not a url"}, wantErr: "invalid http_proxy"},
+		{name: "invalid https_proxy", proxy: Proxy{HTTPSProxy: "not a url"}, wantErr: "invalid https_proxy"},
+		{name: "https checked even when http valid", proxy: Proxy{HTTPProxy: "http://ok:8080", HTTPSProxy: "not a url"}, wantErr: "invalid https_proxy"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.proxy.Validate()
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Errorf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tt.wantErr)
+			}
+			if !contains(err.Error(), tt.wantErr) {
+				t.Errorf("expected error containing %q, got %q", tt.wantErr, err.Error())
+			}
+		})
+	}
+}
+
+// proxyEnvKeys are the environment variables populateEnv writes. Tests use
+// t.Setenv on each so the process environment is restored afterwards, even
+// though populateEnv itself calls os.Setenv directly.
+var proxyEnvKeys = []string{"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY"}
+
+func TestProxyPopulateEnv(t *testing.T) {
+	for _, k := range proxyEnvKeys {
+		t.Setenv(k, "")
+	}
+
+	p := Proxy{
+		HTTPProxy:  "http://proxy.example.com:8080",
+		HTTPSProxy: "http://secure.example.com:8443",
+		NoProxy:    "localhost,127.0.0.1,.internal",
+	}
+	p.populateEnv()
+
+	want := map[string]string{
+		"http_proxy":  p.HTTPProxy,
+		"HTTP_PROXY":  p.HTTPProxy,
+		"https_proxy": p.HTTPSProxy,
+		"HTTPS_PROXY": p.HTTPSProxy,
+		"no_proxy":    p.NoProxy,
+		"NO_PROXY":    p.NoProxy,
+	}
+	for k, v := range want {
+		if got := os.Getenv(k); got != v {
+			t.Errorf("env %s = %q, want %q", k, got, v)
+		}
+	}
+}
+
+func TestProxyPopulateEnvSkipsEmptyFields(t *testing.T) {
+	// An empty field must not clobber a proxy value already present in the
+	// environment (populateEnv only writes non-empty fields).
+	for _, k := range proxyEnvKeys {
+		t.Setenv(k, "preexisting")
+	}
+	(&Proxy{}).populateEnv()
+	for _, k := range proxyEnvKeys {
+		if got := os.Getenv(k); got != "preexisting" {
+			t.Errorf("empty Proxy overwrote %s: got %q, want %q", k, got, "preexisting")
+		}
+	}
+}
+
+func TestNewConfigPopulatesProxyEnv(t *testing.T) {
+	for _, k := range proxyEnvKeys {
+		t.Setenv(k, "")
+	}
+	tmpDir := t.TempDir()
+	configFile := filepath.Join(tmpDir, "config.toml")
+	data := `server_url = "https://garm.example.com/agent"
+token = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc19hZ2VudCI6dHJ1ZSwiZm9yZ2VfdHlwZSI6ImdpdGh1YiJ9.dummysignature"
+runner_cmdline = ["/opt/runner/run.sh"]
+
+[proxy]
+http_proxy = "http://proxy.example.com:8080"
+https_proxy = "http://proxy.example.com:8080"
+no_proxy = "localhost,.internal"
+`
+	if err := os.WriteFile(configFile, []byte(data), 0o600); err != nil {
+		t.Fatalf("failed to write config: %v", err)
+	}
+	cfg, err := NewConfig(configFile)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	// toml tags decode into the Proxy struct
+	if cfg.Proxy.HTTPProxy != "http://proxy.example.com:8080" {
+		t.Errorf("HTTPProxy = %q, want %q", cfg.Proxy.HTTPProxy, "http://proxy.example.com:8080")
+	}
+	if cfg.Proxy.NoProxy != "localhost,.internal" {
+		t.Errorf("NoProxy = %q, want %q", cfg.Proxy.NoProxy, "localhost,.internal")
+	}
+	// NewConfig populated the process environment
+	if got := os.Getenv("HTTP_PROXY"); got != "http://proxy.example.com:8080" {
+		t.Errorf("HTTP_PROXY = %q, want it populated by NewConfig", got)
+	}
+	if got := os.Getenv("NO_PROXY"); got != "localhost,.internal" {
+		t.Errorf("NO_PROXY = %q, want %q", got, "localhost,.internal")
+	}
+}
+
+func TestNewConfigRejectsInvalidProxy(t *testing.T) {
+	tmpDir := t.TempDir()
+	configFile := filepath.Join(tmpDir, "config.toml")
+	data := `server_url = "https://garm.example.com/agent"
+token = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc19hZ2VudCI6dHJ1ZSwiZm9yZ2VfdHlwZSI6ImdpdGh1YiJ9.dummysignature"
+runner_cmdline = ["/opt/runner/run.sh"]
+
+[proxy]
+http_proxy = "not a url"
+`
+	if err := os.WriteFile(configFile, []byte(data), 0o600); err != nil {
+		t.Fatalf("failed to write config: %v", err)
+	}
+	if _, err := NewConfig(configFile); err == nil || !contains(err.Error(), "invalid http_proxy") {
+		t.Errorf("expected invalid http_proxy error, got %v", err)
+	}
+}
+
 // Helper function
 func contains(s, substr string) bool {
 	return len(s) >= len(substr) && (s == substr || len(substr) == 0 ||

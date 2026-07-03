@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"sync"
 
 	"github.com/cloudbase/garm-agent/config"
@@ -11,6 +12,21 @@ import (
 )
 
 type messageWriter func(msg []byte) error
+
+// shellWorkDir returns workdir if it is an existing directory, otherwise "" so
+// the shell inherits the agent's current directory. A running workflow runs as
+// admin and may delete the workdir; the shell must still open in that case (an
+// operator most wants a shell when the box is in a broken state), and exec/Spawn
+// would fail to start if Dir pointed at a missing directory.
+func shellWorkDir(workdir string) string {
+	if workdir == "" {
+		return ""
+	}
+	if fi, err := os.Stat(workdir); err != nil || !fi.IsDir() {
+		return ""
+	}
+	return workdir
+}
 
 type PTY interface {
 	Read([]byte) (int, error)

@@ -3,12 +3,39 @@ package service
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/cloudbase/garm/workers/websocket/agent/messaging"
 )
+
+func TestShellWorkDir(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "afile")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"empty stays empty", "", ""},
+		{"existing dir kept", dir, dir},
+		{"missing dir falls back to empty", filepath.Join(dir, "gone"), ""},
+		{"file is not a dir, falls back to empty", file, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := shellWorkDir(tt.in); got != tt.want {
+				t.Errorf("shellWorkDir(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
 
 func TestNewShellSession(t *testing.T) {
 	ctx := context.Background()
