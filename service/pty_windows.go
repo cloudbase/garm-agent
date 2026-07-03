@@ -40,6 +40,10 @@ func NewSessionPTY(cfg *config.Agent) (PTY, error) {
 		return nil, fmt.Errorf("failed to create session: %w", err)
 	}
 	cmd := exec.Command(defaultShell)
+	// Open the shell in the runner's workdir when it still exists, else the
+	// agent's CWD (see shellWorkDir) so a shell can still be opened after a
+	// workflow deletes the workdir. Spawn in start() passes cmd.Dir through.
+	cmd.Dir = shellWorkDir(cfg.WorkDir)
 	s := &sessionPTY{
 		ConPty: c,
 	}
