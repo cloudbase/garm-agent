@@ -72,6 +72,12 @@ type Agent struct {
 	// Typically whis will be https://garm.example.com/agent.
 	ServerURL string `toml:"server_url"`
 	Token     string `toml:"token"`
+	// ForceInsecure allows connecting to GARM over a plaintext ws:// / http://
+	// URL. This sends the agent token in cleartext on every (re)connect and is
+	// intended only for local development/testing. A plaintext transport
+	// force-disables the remote shell (a shell must never be exposed over
+	// cleartext); force_insecure with an https URL still allows the shell.
+	ForceInsecure bool `toml:"force_insecure"`
 	// WorkDir is the folder in which the runner will execute workflows.
 	// In the case of github, it is expected that the WorkDir is also the installation
 	// dir of the runner.
@@ -113,17 +119,30 @@ func (a *Agent) Validate() error {
 		return fmt.Errorf("invalid server_url: %w", err)
 	}
 	// The agent authenticates to GARM with a bearer JWT sent on the websocket
-	// handshake, so the transport MUST be TLS. Accept only https/wss and reject
-	// cleartext ws/http. Canonicalize wss->https: the websocket client only
-	// upgrades the dial to TLS when the scheme is "https" (a bare "wss" would be
-	// dialed as cleartext ws), and the shell gate keys off this scheme too.
+	// handshake, so by default the transport MUST be TLS. Accept only https/wss
+	// and reject cleartext ws/http unless force_insecure is set. Canonicalize
+	// wss->https: the websocket client only upgrades the dial to TLS when the
+	// scheme is "https" (a bare "wss" would be dialed as cleartext ws), and the
+	// shell gate keys off this scheme too.
 	switch parsedURL.Scheme {
 	case "https":
 	case "wss":
 		parsedURL.Scheme = "https"
 		a.ServerURL = parsedURL.String()
+	case "ws", "http":
+		if !a.ForceInsecure {
+			return fmt.Errorf("server_url must use https or wss to protect the agent token, got %q; set force_insecure to allow plaintext transport", parsedURL.Scheme)
+		}
 	default:
-		return fmt.Errorf("server_url must use https or wss to protect the agent token, got %q", parsedURL.Scheme)
+		return fmt.Errorf("unsupported server_url scheme %q (use https/wss, or ws/http with force_insecure)", parsedURL.Scheme)
+	}
+
+	// A shell must never be exposed over cleartext. Disable it when the
+	// (effective) transport is not TLS — reachable only via force_insecure —
+	// rather than failing the whole config. https/wss both resolve to https, so
+	// force_insecure with an https URL still allows the shell.
+	if parsedURL.Scheme != "https" {
+		a.EnableShell = false
 	}
 
 	if a.Token == "" {

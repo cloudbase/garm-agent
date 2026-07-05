@@ -304,15 +304,23 @@ func TestNewConfigFileNotFound(t *testing.T) {
 func TestServerURLTLSEnforcement(t *testing.T) {
 	const agentToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc19hZ2VudCI6dHJ1ZSwiZm9yZ2VfdHlwZSI6ImdpdGh1YiJ9.dummysignature"
 	tests := []struct {
-		name      string
-		serverURL string
-		wantErr   bool
-		wantURL   string // expected normalized ServerURL when no error
+		name           string
+		serverURL      string
+		forceInsecure  bool
+		enableShell    bool
+		wantErr        string // substring to match; "" means expect no error
+		wantURL        string // expected normalized ServerURL when no error
+		shellForcedOff bool   // when true, EnableShell must be false after Validate
 	}{
 		{name: "https accepted unchanged", serverURL: "https://garm.example.com/agent", wantURL: "https://garm.example.com/agent"},
 		{name: "wss normalized to https", serverURL: "wss://garm.example.com/agent", wantURL: "https://garm.example.com/agent"},
-		{name: "ws rejected", serverURL: "ws://garm.example.com/agent", wantErr: true},
-		{name: "http rejected", serverURL: "http://garm.example.com/agent", wantErr: true},
+		{name: "ws rejected without force_insecure", serverURL: "ws://garm.example.com/agent", wantErr: "https or wss"},
+		{name: "http rejected without force_insecure", serverURL: "http://garm.example.com/agent", wantErr: "https or wss"},
+		{name: "ws allowed with force_insecure", serverURL: "ws://garm.example.com/agent", forceInsecure: true, wantURL: "ws://garm.example.com/agent"},
+		{name: "http allowed with force_insecure", serverURL: "http://garm.example.com/agent", forceInsecure: true, wantURL: "http://garm.example.com/agent"},
+		{name: "force_insecure over plaintext disables enable_shell", serverURL: "ws://garm.example.com/agent", forceInsecure: true, enableShell: true, wantURL: "ws://garm.example.com/agent", shellForcedOff: true},
+		{name: "force_insecure over https keeps enable_shell", serverURL: "https://garm.example.com/agent", forceInsecure: true, enableShell: true, wantURL: "https://garm.example.com/agent"},
+		{name: "unsupported scheme rejected", serverURL: "ftp://garm.example.com/agent", wantErr: "unsupported server_url scheme"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -320,14 +328,16 @@ func TestServerURLTLSEnforcement(t *testing.T) {
 				ServerURL:      tt.serverURL,
 				Token:          agentToken,
 				RunnerExecArgs: []string{"/opt/runner/run.sh"},
+				ForceInsecure:  tt.forceInsecure,
+				EnableShell:    tt.enableShell,
 			}
 			err := cfg.Validate()
-			if tt.wantErr {
+			if tt.wantErr != "" {
 				if err == nil {
 					t.Fatalf("expected Validate to reject %q, got nil", tt.serverURL)
 				}
-				if !contains(err.Error(), "https or wss") {
-					t.Errorf("expected TLS-required error, got %q", err.Error())
+				if !contains(err.Error(), tt.wantErr) {
+					t.Errorf("expected error containing %q, got %q", tt.wantErr, err.Error())
 				}
 				return
 			}
@@ -336,6 +346,12 @@ func TestServerURLTLSEnforcement(t *testing.T) {
 			}
 			if cfg.ServerURL != tt.wantURL {
 				t.Errorf("expected normalized ServerURL %q, got %q", tt.wantURL, cfg.ServerURL)
+			}
+			if tt.shellForcedOff && cfg.EnableShell {
+				t.Errorf("expected EnableShell to be forced off over plaintext")
+			}
+			if !tt.shellForcedOff && tt.enableShell && !cfg.EnableShell {
+				t.Errorf("expected EnableShell to remain enabled over TLS")
 			}
 		})
 	}
