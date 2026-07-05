@@ -52,6 +52,10 @@ func NewService(ctx context.Context, cfg *config.Agent) (*Service, error) {
 		}
 	}
 
+	if parsed, _ := url.Parse(cfg.ServerURL); parsed != nil && parsed.Scheme != "https" {
+		slog.WarnContext(ctx, "connecting to GARM over plaintext transport (force_insecure): the agent token is sent in cleartext", "server_url", cfg.ServerURL)
+	}
+
 	return &Service{
 		ctx:        ctx,
 		cfg:        cfg,

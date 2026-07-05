@@ -33,6 +33,17 @@ build-static: ## Build garm-agent statically
 test:
 	go test -race -count=1 -v ./...
 
+##@ Release
+.PHONY: create-release-files release
+create-release-files:
+	./scripts/make-release.sh
+
+release: build-static create-release-files ## Create a release
+
+.PHONY: clean
+clean: ## Clean up build artifacts
+	@rm -rf ./bin ./build ./release
+
 ##@ Build Dependencies
 
 ## Location to install dependencies to
