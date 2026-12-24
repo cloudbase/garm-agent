@@ -3,12 +3,14 @@ package runner
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/cloudbase/garm/params"
@@ -34,6 +36,26 @@ func validateCmdParams(cmdParams []string) error {
 	}
 
 	return nil
+}
+
+// runnerEnv returns the environment of the runner. The runner saves the PATH it
+// was set up with in a .path file, which its own service script restores before
+// starting it. We don't use that script, so we need to do the same. Otherwise,
+// jobs don't find the tools that are only in the PATH of the runner image.
+func runnerEnv(workdir string) ([]string, error) {
+	env := os.Environ()
+	contents, err := os.ReadFile(filepath.Join(workdir, ".path"))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return env, nil
+		}
+		return nil, fmt.Errorf("failed to read runner path: %w", err)
+	}
+	if path := strings.TrimSpace(string(contents)); path != "" {
+		// If there are duplicates, the last value is used.
+		env = append(env, "PATH="+path)
+	}
+	return env, nil
 }
 
 func NewRunnerCommand(ctx context.Context, cmdParams []string, workdir string, forgeType params.EndpointType, st StateManager) (Worker, error) {
@@ -126,6 +148,11 @@ func (r *runnerCmd) Start() error {
 	// #nosec G204 - cmdParams validated during NewRunnerCommand
 	r.cmd = exec.Command(r.cmdParams[0], r.cmdParams[1:]...)
 	r.cmd.Dir = r.workdir
+	env, err := runnerEnv(r.workdir)
+	if err != nil {
+		return fmt.Errorf("failed to set up environment: %w", err)
+	}
+	r.cmd.Env = env
 
 	// Set up platform-specific process management
 	executor, err := setupCommand(r.cmd)

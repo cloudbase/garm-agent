@@ -3,7 +3,9 @@ package runner
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/cloudbase/garm/params"
@@ -380,4 +382,53 @@ func indexOf(s, substr string) int {
 		}
 	}
 	return -1
+}
+
+func TestRunnerEnv(t *testing.T) {
+	const imagePath = "/opt/cargo/bin:/usr/bin"
+	tests := []struct {
+		name     string
+		contents *string
+		expected string
+	}{
+		{name: "no file", expected: "/service/bin"},
+		{name: "saved path", contents: ptr(imagePath + "\n"), expected: imagePath},
+		{name: "empty file", contents: ptr("\n"), expected: "/service/bin"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("PATH", "/service/bin")
+			t.Setenv("OTHER_VARIABLE", "kept")
+			workdir := t.TempDir()
+			if tt.contents != nil {
+				if err := os.WriteFile(filepath.Join(workdir, ".path"), []byte(*tt.contents), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			env, err := runnerEnv(workdir)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			cmd := exec.Cmd{Env: env}
+			var path, other string
+			for _, v := range cmd.Environ() {
+				if value, ok := strings.CutPrefix(v, "PATH="); ok {
+					path = value
+				}
+				if value, ok := strings.CutPrefix(v, "OTHER_VARIABLE="); ok {
+					other = value
+				}
+			}
+			if path != tt.expected {
+				t.Errorf("expected PATH %q, got %q", tt.expected, path)
+			}
+			if other != "kept" {
+				t.Errorf("the rest of the environment was lost")
+			}
+		})
+	}
+}
+
+func ptr(s string) *string {
+	return &s
 }
